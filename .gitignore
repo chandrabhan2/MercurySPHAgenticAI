@@ -1,0 +1,13 @@
+#Python virtual enviroment
+.venv/
+
+#Python cache
+__pycache__/
+
+#clangd configration
+.clangd
+
+#VS code configration
+.vscode
+
+extractedPaper
