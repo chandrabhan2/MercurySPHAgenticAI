@@ -1,20 +1,27 @@
-# %%
+"""Divide a simulation request into tasks for specialized agents."""
+
+from langchain.messages import SystemMessage, HumanMessage
+from langchain_core.language_models import LanguageModelInput
+from langchain_core.runnables import Runnable
+from langchain_ollama import ChatOllama
 from pydantic import BaseModel, Field
-from typing import Literal
+from typing import Literal, cast
 
 class Task(BaseModel):
+    """Describe an agent assignment, its prerequisite task IDs, and its deliverable."""
+
     taskId:int=Field(description='unique id for the subtasks.');
     agent:Literal["literatureAgent", "fileFindAgent", "modifyDriverAgent", "createDriverAgent", "simulationAgent", "ValidationAgent", "postProcessingAgent", "reportingAgent"]=Field(description='select the most suitable subagent for assigning the task');
+
     instruction:str=Field(description='Provide detailed description of the task');
     dependencies:list[int]=Field(description='Task IDs that must be completed successfully before this task can begin. Provide an empty list if the task has no dependencies.');
     expectedOutput:str=Field(description='Expected outcome or deliverable from the task');
 
 class Plan(BaseModel):
+    """Capture the requested objective and the proposed tasks for downstream agents."""
+
     objective:str=Field(description='overall objective of user request');
     tasks:list[Task]=Field(description='Provide list of subtasks to achieve the user objective');
-
-# %%
-from langchain.messages import SystemMessage, HumanMessage
 
 systemMessage: SystemMessage = SystemMessage(content=(
 
@@ -54,14 +61,11 @@ systemMessage: SystemMessage = SystemMessage(content=(
 
     "3. If the driver does not exist, assign the task to createDriverAgent.\n"
 
-    "4. Do not treat a failed or incomplete file search as confirmation "
-    "that the driver does not exist.\n"
+    "4. Do not treat a failed or incomplete file search as confirmation that the driver does not exist.\n"
 
-    "5. The modifyDriverAgent and createDriverAgent are mutually exclusive "
-    "for the same driver.\n"
+    "5. The modifyDriverAgent and createDriverAgent are mutually exclusive for the same driver.\n"
 
-    "6. Proceed to simulationAgent only after the driver has been "
-    "successfully modified or created.\n\n"
+    "6. Proceed to simulationAgent only after the driver has been successfully modified or created.\n\n"
 
     "PLANNING RULES:\n"
 
@@ -79,30 +83,39 @@ systemMessage: SystemMessage = SystemMessage(content=(
 
     "7. Avoid unnecessary tasks and dependencies.\n"
 
-    "8. Do not assume or invent scientific data.\n"
-
-    "9. Do not invent source files, classes, functions, or interfaces.\n"
-
-    "10. Create the plan without executing any tasks.\n"
-
-    "11. Do not assume the outcome of any task before its execution.\n\n"
+    "8. Create the plan without executing any tasks.\n"
 
     "Return the plan using the provided output schema."
 
 ));
 
-# %%
-from langchain_ollama import ChatOllama
-
 class OrchestratorExecutor:
-    def __init__(self, model:str, contextSize:int=10000)->None:
-        self.ollamaModel:ChatOllama=ChatOllama(model=model, validate_model_on_init=True, num_ctx=contextSize, temperature=0.0, seed=0, reasoning=True, keep_alive=-1);
-        self.structuredModel:ChatOllama=self.ollamaModel.with_structured_output(Plan);
+    """Generate a structured plan with Ollama for downstream agents to use."""
 
-    def run(self, humanMsg:HumanMessage)->Plan:
-        if humanMsg is None or not humanMsg.content.strip():
-            raise ValueError("humanMessage can not be empty.");
-        
-        return self.structuredModel.invoke([systemMessage, humanMsg]);
+    def __init__(self, model:str, contextSize:int=10000, timeOut:int=300)->None:
+        """Configure the planner and check that the model is available in Ollama.
+
+        `model` is the Ollama model name and `contextSize` is its context window
+        in tokens. `timeOut` sets the HTTPX network timeout in seconds. A streamed
+        response can take longer overall because the read timeout applies between
+        chunks.
+        """
+        self.ollamaModel:ChatOllama=ChatOllama(model=model, validate_model_on_init=True, num_ctx=contextSize, temperature=0.0, seed=0, reasoning=True, keep_alive=-1, client_kwargs={"timeout":timeOut});
+        self.structuredModel = cast(Runnable[LanguageModelInput, Plan],self.ollamaModel.with_structured_output(Plan));
+
+    def run(self, humanMsg:str)->Plan:
+        """Return a proposed plan for a plain-text simulation request.
+
+        A non-string request raises `TypeError`, and a blank string raises
+        `ValueError`. Ollama request and output parsing errors propagate to the
+        caller.
+        """
+        if not isinstance(humanMsg, str):
+            raise TypeError("Simulation request must be a string.")
+        if not humanMsg.strip():
+            raise ValueError("Simulation request cannot be empty.")
+
+        humanMessage = HumanMessage(content=humanMsg)
+        return self.structuredModel.invoke([systemMessage, humanMessage])
 
 
