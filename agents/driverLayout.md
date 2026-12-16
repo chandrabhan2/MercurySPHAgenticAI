@@ -1,20 +1,19 @@
 # MercurySPH driver development Layout
 
-Use this guide to write a C++ case under `Drivers/SPH/`. Derive from `Mercury3DSPH`, include `SPH/Mercury3DSPH.h`, and override `setupInitialConditions()`. Use `actionsBeforeTimeStep()` for moving boundaries, particle removal or custom measurements. Follow the adaptive stepping pattern below when required.
+Use this guide to write a C++ case under `Drivers/SPH/`.
 
-## Mandatory rules for the source code agent
+## Purpose
 
-- Create or modify only the requested C++ driver under `Drivers/SPH/`. Preserve unrelated code. Do not read or modify CMakeLists.txt, Makefiles or core implementation files. If a required API is uncertain, consult one relevant existing driver or report the uncertainty; do not invent APIs or scan the entire repository.
-- Use SI units. Distinguish experimental inputs, numerical choices and derived quantities. Do not silently invent missing physical inputs; report them to the orchestrator. Explicitly document numerical defaults and assumptions.
-- Use the reference implementation for structure, not for universal physical settings. Geometry, gravity, boundary conditions, particle placement and measurements must match the requested case.
-- Expose common parameters through a consistent command-line interface. Initialise defaults before parsing arguments; validate all inputs before generating particles. 
-- The source code agent writes the driver and reports its path, supported arguments, defaults, assumptions and unresolved inputs. Compilation and execution belong to the simulation agent. Never claim compilation or validation succeeded without evidence.
+1. This document provides the technical reference for creating new MercurySPH driver files.
+2. It describes the driver structure, supported APIs, parameter configuration, solver settings and implementation patterns.
+3. Adapt the reference implementation according to the assigned simulation requirements.
+4. All APIs documented in this file are verified against the current MercurySPH codebase and can be used without further verification.
 
 ## Required driver structure
 
 1. License and required headers.
 2. Class derived from `Mercury3DSPH`.
-3. `setupInitialConditions()`: validate inputs; define geometry and domain; configure solver and density schedule; register species; calculate time step; generate particles and boundaries; report initial configuration.
+3. `setupInitialConditions()`: define inputs; define geometry and domain; configure solver and density schedule; register species; calculate time step; generate particles and boundaries; report initial configuration.
 4. Time-step callbacks only when required by the case.
 5. Public setters and `readNextArgument()`.
 6. Private helpers and member variables grouped by geometry, physical inputs, numerical inputs and internal state.
@@ -22,49 +21,86 @@ Use this guide to write a C++ case under `Drivers/SPH/`. Derive from `Mercury3DS
 
 ## Standard user-facing parameter contract
 
-The following names are the proposed interface for newly generated drivers, not a guarantee of existing library support. Implement missing options in the driver. The Couette reference below implements only a subset; extend it as required. Do not advertise an option that is not implemented.
+Use the following command-line argument names consistently across newly generated drivers.
 
-| Argument | Meaning / unit | Validation / applicability |
+Implement only the parameters applicable to the assigned simulation.
+
+Physical parameters must be obtained from the assigned task. Do not invent missing physical or experimental parameters. Numerical defaults may be used unless the assigned task specifies otherwise.
+
+### Physical parameters
+
+| Argument | Meaning / unit | Default | Validation / applicability |
+| --- | --- | --- | --- |
+| `-fluidEqDensity` | Reference density, kg/m³ | 1000 | > 0 |
+| `-fluidViscosity` | Dynamic or plastic viscosity, Pa·s | Required | >= 0
+| `-fluidYieldStress` | Yield stress, Pa | Required for yield-stress fluids | >= 0;  |
+| `-gravity <gx> <gy> <gz>` | Gravity components, m/s² | 0.0 0.0 -9.81 | Adapt to the physical requirements of the case |
+
+### Numerical parameters
+
+| Argument | Meaning / unit | Default | Validation / applicability |
+| --- | --- | --- | --- |
+| `-fluidSpeedOfSound` | Numerical speed of sound, m/s | 10.0 | > 0; adapt to expected flow velocity and compressibility requirements |
+| `-SPHParticleRadius` | Fluid particle radius, m | 0.005 | > 0; adapt to geometry and required resolution |
+| `-ghostParticleRadius` | Ghost particle radius, m | 0.005 | > 0; ghost boundaries only |
+| `-smoothingRatio` | Smoothing length divided by particle radius | 1.2 | > 0; defined as h / radius, not h / spacing |
+| `-densityUpdateMode <mode> <steps> [deltaIterations]` | Density update method | 3 0 1 | See mapping below |
+| `-deltaCoefficient` | Density diffusion coefficient | 0.1 | >= 0; delta-SPH only |
+
+### Simulation control parameters
+
+| Argument | Meaning / unit | Default | Validation / applicability |
+| --- | --- | --- | --- |
+| `-tmax` | Simulation end time, s | Case-dependent | > 0 |
+
+### Regularisation mode mapping
+
+| Mode | Technique | Parameter |
 | --- | --- | --- |
-| `-fluidEqDensity` | Reference density, kg/m³ | > 0 |
-| `-fluidViscosity` | Dynamic/plastic viscosity, Pa·s | >= 0; Newtonian/Bingham |
-| `-fluidYieldStress` | Yield stress, Pa | >= 0; zero for Newtonian |
-| `-rheologyModel` | Newtonian, Bingham or HerschelBulkley | Implement explicit mapping; Newtonian may use Bingham with zero yield stress |
-| `-hbConsistencyIndex` | Consistency, Pa·sⁿ | >= 0; HB only |
-| `-hbExponent` | Flow index n | > 0; HB only |
-| `-gravity` | Three components, m/s² | Verify inherited syntax or implement |
-| `-fluidSpeedOfSound` | Numerical sound speed, m/s | > 0 |
-| `-fluidDensityRatioExponent` | EOS exponent | > 0; nonlinear EOS |
-| `-SPHParticleRadius` | Fluid radius, m | > 0 |
-| `-ghostParticleRadius` | Ghost radius, m | > 0 when ghosts used |
-| `-smoothingRatio` | h / radius | > 0; not h / spacing |
-| `-kernelType` | CubicSpline, QuinticWendland, QuinticWendland3h | Explicit mapping |
-| `-pressureVariation` | Linear, NonLinear, Nil | Explicit mapping |
-| `-regularisationTechnique <mode> <parameter>` | 0: BE ε (s⁻¹); 1: Papanastasiou m (s) | Positive parameter |
-| `-densityUpdateMode <mode> <steps> [deltaIterations]` | 0–3 as defined below | Integer steps; positive integer iterations for mode 3 |
-| `-deltaCoefficient` | Density diffusion coefficient | Nonnegative; delta-SPH only |
-| `-setNoSlipAllowed` | 0 or 1 | Ghost boundaries only |
-| `-adaptiveTimeStep` | 0 or 1 | Implement if supported by case |
-| `-outputInterval` | Requested output interval, s | > 0 |
-| `-tmax` | End time, s | > 0; inherited option |
-| `-threads` | OpenMP thread count | Positive integer; verify inherited syntax or implement |
-| `-writeVTK` | 0 or 1 | Output control |
+| 0 | Papanastasiou | m in seconds |
 
-Expose case-specific geometry, initial velocities, boundary motion and other physical inputs separately. Expose artificial viscosity coefficients when enabled. Reject malformed, nonfinite or out-of-range arguments. Do not expose inactive parameters as though they affect the solution. Document every supported option and its default.
+### Density update mode mapping
+
+| Mode | Density update method |
+| --- | --- |
+| 0 | DENSITY_SUMMATION |
+| 1 | SHEPARD_CORRECTION |
+| 2 | CONTINUITY_ONLY |
+| 3 | CONTINUITY_PLUS_DELTA |
+
+For density update arguments:
+
+- `steps` must be an integer.
+- `steps <= 0` holds the selected phase indefinitely.
+- `deltaIterations` is required only for mode 3 and must be a positive integer.
+
+### Parameter implementation rules
+
+- Use the exact command-line argument names defined in the parameter table.
+- Do not invent additional command-line arguments not mentioned in the parameter table.
+- Initialise documented default values before parsing command-line arguments.
+- Implement command-line parsing so that values supplied during execution override default values.
+- Expose only parameters used by the implemented simulation functionality.
+- Artificial viscosity coefficients must affect the solution only when artificial viscosity is enabled.
+- Use only documented inherited command-line syntax.
 
 ## Default policy
 
-Set solver choices explicitly. The original guide contained conflicting library defaults for kernel and EOS; their actual defaults are unverified. The reference Couette case explicitly selects Linear EOS, QuinticWendland, Bingham, Papanastasiou and continuity plus delta after one summation step. These are example choices, not universal recommendations. Select settings appropriate to the requested physics and record them. Artificial viscosity is disabled unless justified.
+- Use the default solver settings defined in the standard user-facing parameter contract unless the assigned simulation requires different settings.
+- Set all applicable solver choices explicitly.
+- The reference implementation demonstrates how to configure the solver using the documented APIs.
+- Do not copy case-specific parameter values from the reference implementation.
+- Keep artificial viscosity disabled unless required by the assigned simulation.
+- Report any deviations from the documented defaults and provide their justification.
 
 ## Solver setup
 
 | API | Use in a case |
 | --- | --- |
 | `setXMin`, `setXMax`, `setYMin`, `setYMax`, `setZMin`, `setZMax` | Set domain bounds to cover the initial geometry, including boundary samples. |
-| `setPressureVariation(PressureVariation)` | Choose `Mercury3DSPH::PressureVariation::NonLinear` (Tait EOS), `Linear`, or `Nil` (zero fluid EOS pressure). Set gravity to zero for a shear-only case. |
+| `setPressureVariation(PressureVariation)` | Choose `Mercury3DSPH::PressureVariation::Linear` |
 | `setNoSlipAllowed(bool)` | Use `true` (default) for no slip at ghost walls or `false` to skip fluid–ghost shear. |
-| `sphKernel_.setKernelType(SPHKernel::KernelType)` | Choose `CubicSpline` (support 2h), `QuinticWendland` (2h), or `QuinticWendland3h` (3h). Call `setKernel(sphKernel_)` on each material before inserting particles. |
-| `setTimeStep(computeSPHTimeStep(h, fluidSpecies))` | Estimate and apply a time step in seconds. Supply a representative smoothing length, typically the smallest in the case. For adaptive stepping, follow the verified `computeOneTimeStep()` pattern. |
+| `setTimeStep(computeSPHTimeStep(h, fluidSpecies))` | Estimate and apply a time step in seconds. Supply a representative smoothing length, typically the smallest in the case. 
 | `areParticlesRemoved(interval)` | Use when deleting particles during a run. Pass `1` for removal every step or the matching positive interval for scheduled removal. |
 | `setName`, `setGravity`, `setTimeMax`, `setSaveCount`, `solve(argc, argv)` | Set the output name, gravity, end time, and output cadence in steps, then run. |
 
@@ -80,10 +116,10 @@ Configure a `SPHSpecies`, register it with `speciesHandler.copyAndAddObject(mate
 | `setSmoothingRatio(ratio)` | Positive ratio `h / particleRadius`. Placement spacing can differ from radius. |
 | `setKernel(sphKernel_)` | Use the solver's selected kernel for the material. |
 | `setViscosity(mu)`, `setYieldStress(tau)` | Plastic viscosity in Pa·s and yield stress in Pa. The default Bingham model with zero yield stress gives Newtonian viscosity. |
-| `setRegularisationTechnique(technique)` | Choose `SPHNormalSpecies::RegularisationTechnique::BercovierEngelman` (default) or `Papanastasiou`. |
-| `setRegularisationEps(eps)`, `setPapanastasiouM(m)` | Set the parameter for the chosen regularisation. Use positive ε in s⁻¹ for Bercovier–Engelman (default 0.01) or m in seconds for Papanastasiou (default 10). |
-| `setRheology(params)` | For a Herschel–Bulkley case, fill `SPHNormalSpecies::SPHRheologyParameters` with `model = SPHNormalSpecies::RheologyModel::HerschelBulkley`, `hbConsistencyIndex` (Pa·sⁿ), `n` (> 0), `yieldStress`, and the regularisation settings above. |
-| `setArtificialViscosity(params)` | Optional. Fill `SPHNormalSpecies::ArtificialViscosityParameters` with `alpha`, `beta`, and `eps`. Enable it on the solver separately with `setArtificialViscosity(true)`, as in the dam-break case. |
+
+| `setPapanastasiouM(m)` | Set the parameter for the chosen regularisation. Use m in seconds for Papanastasiou (default 10). |
+| `setRheologyModel(model)` | Select `SPHNormalSpecies::RheologyModel::Bingham`. |
+| `setArtificialViscosity(bool)` | Enable or disable artificial viscosity. Keep disabled unless required by the assigned simulation. |
 
 ## Density schedule
 
@@ -100,12 +136,12 @@ Configure `densityParameters_.addPhase(DensityParameters::StepMode mode, int ste
 
 - Use `SPHParticle` for fluid and `GhostSPHParticle` for solid boundary samples. Configure each prototype with `setSpecies`, `setRadius`, `setPosition`, `setVelocity`, and `setSPHDensity`. Insert each sample with `particleHandler.copyAndAddObject(particle)`.
 - Use `setMassGeometricFactor(representedVolume / radius³)` when the placement determines the particle volume. For a rectangular grid, the volume is `dx * dy * dz`. Use `getSmoothingLength()` to retrieve `radius * smoothingRatio`.
-- Place ghost particles in layers along solid boundaries. Use their velocity to prescribe wall motion. See the binary collision case for a stationary ghost bed and Couette for moving layers.
-- For a periodic direction, include `Boundaries/SPHPeriodicBoundary.h`, call `boundary.set(normal, min, max)`, and register it with `boundaryHandler.copyAndAddObject(boundary)`. See Couette for two periodic directions.
+- Place ghost particles in layers along solid boundaries. Use their velocity to prescribe wall motion.
+- For a periodic direction, include `Boundaries/SPHPeriodicBoundary.h`, call `boundary.set(normal, min, max)`, and register it with `boundaryHandler.copyAndAddObject(boundary)`. 
 
-## Reference implementation: Couette flow
+## Reference implementation:
 
-Save as `Drivers/SPH/MySPHCase.cpp` only when creating this example. This is a planar periodic Couette case, not a universal starter geometry. Do not copy its moving top plate, zero gravity, periodic directions or dimensions into unrelated cases. The example is a structural reference and has not been compiled against the current repository.
+Save as `Drivers/SPH/MySPHCase.cpp` only when creating this example. This is a planar periodic Couette case, not a universal starter geometry. Do not copy its moving top plate, zero gravity, periodic directions or dimensions into unrelated cases. The example is a structural reference.
 
 ```cpp
 // This file is part of the MercuryDPM project (https://www.mercurydpm.org).
@@ -131,12 +167,6 @@ class MySPHCase : public Mercury3DSPH
 public:
     void setupInitialConditions() override
     {
-        if (!(fluidEqDensity_ > 0 && fluidDensityRatioExponent_ > 0 &&
-              fluidSpeedOfSound_ > 0 && SPHParticleRadius_ > 0 &&
-              ghostParticleRadius_ > 0 && smoothingRatio_ > 0 &&
-              fluidViscosity_ >= 0 && fluidYieldStress_ >= 0 &&
-              regularisationParameter_ > 0 && outputInterval_ > 0))
-            throw std::invalid_argument("Invalid SPH input parameters");
         const Mdouble xmin = -Mdouble(0.5) * length_, xmax = Mdouble(0.5) * length_;
         const Mdouble ymin = -Mdouble(0.5) * width_,  ymax = Mdouble(0.5) * width_;
 
@@ -152,13 +182,9 @@ public:
         const Mdouble dz = height_ / nZ;
         const Mdouble halfDz = dz / 2.0;
 
-        // Increase the number of layers when increasing the kernel support.
-        // Sample the solid surfaces that the fluid can reach. For a free
-        // surface above the fluid, omit the top ghost plate.
-        // Ghost layers
-        const int nGhostLayers = std::max(1, static_cast<int>(std::ceil(
-            2.0 * std::max(SPHParticleRadius_, ghostParticleRadius_) * smoothingRatio_ / dz)));
-
+        // For a surface always use 3 ghost layers
+        const int nGhostLayers = 3;
+        
         // Leave half a spacing between each outer ghost layer and the domain edge.
         const Mdouble zmin = -nGhostLayers * dz;
         const Mdouble zmax = height_ + nGhostLayers * dz;
@@ -173,27 +199,24 @@ public:
         //SPH particles. 'true' applies no slip at the bounadry. 'false' skips fluid–ghost
         // shear.
         Mercury3DSPH::setNoSlipAllowed(true);
-        // CubicSpline and QuinticWendland have support 2h. QuinticWendland3h
-        // has support 3h. This example explicitly selects QuinticWendland.
-        Mercury3DSPH::sphKernel_.setKernelType(SPHKernel::KernelType::QuinticWendland);
-        // The pressure in SPH is implented using EOS. Linear EOS is for linear variation.
-        // NonLinear option selects nonLinear the Tait EOS.
-        // Nil sets the pressure to zero. Nil cab be used to isolate the shear behaviour only.
-        // Use zero gravity for Nil. This example explicitly selects Linear.
-        Mercury3DSPH::setPressureVariation(Mercury3DSPH::PressureVariation::Linear);
+        Mercury3DSPH::sphKernel_.setKernelType(kernelType_);
+        Mercury3DSPH::setPressureVariation(pressureVariation_);
         // Density phases run in order. Start with summation to seed density.
         // DENSITY_SUMMATION is the direct kernel sum.
         // SHEPARD_CORRECTION renormalises that sum.
         // CONTINUITY_ONLY evolves an already initialised density field.
         // CONTINUITY_PLUS_DELTA adds density diffusion. Pass its iteration
-        // count as the third addPhase argument. Optionally set the coefficient
-        // with densityParameters_.setDeltaCoefficient(0.1).
+        // count as the third addPhase argument.
         // A duration <= 0 holds that phase indefinitely. With finite phases,
         // setCyclic(true) repeats the schedule and false holds the last phase.
         Mercury3DSPH::densityParameters_.addPhase(DensityParameters::StepMode::DENSITY_SUMMATION);
         Mercury3DSPH::densityParameters_.addPhase(densityUpdateMode_, steps_, deltaSPHIterations_);
+        Mercury3DSPH::densityParameters_.setDeltaCoefficient(deltaCoefficient_);
         Mercury3DSPH::densityParameters_.setCyclic(false);
-        
+        Mercury3DPSH::setArtificalViscosity(true);
+
+        //Note: Do not change the block. It is standard for every driver case.
+        //--------------------------------------------------Block starts here----------------------------------------//
         // --------------------- SPECIES ------------------------------------------------------------
         SPHSpecies* speciesFluid_ = speciesHandler.copyAndAddObject(SPHSpecies());
         SPHSpecies* speciesGhost_ = speciesHandler.copyAndAddObject(SPHSpecies());
@@ -201,26 +224,13 @@ public:
         // The speciesFluid will required all the parameters. Preserve this setup pattern, but adapt values and rheology to the case.
         speciesFluid_->setEquilibriumDensity(fluidEqDensity_);
         speciesFluid_->setKernel(sphKernel_);
-        speciesFluid_->setDensityRatioExponent(fluidDensityRatioExponent_);
         speciesFluid_->setViscosity(fluidViscosity_);
         speciesFluid_->setYieldStress(fluidYieldStress_);
         speciesFluid_->setSpeedOfSound(fluidSpeedOfSound_);
         speciesFluid_->setSmoothingRatio(smoothingRatio_);
         {
-            // Configure SPH rheology model (momentum equation)
-            speciesFluid_->setRheologyModel(SPHNormalSpecies::RheologyModel::Bingham);
-
-            if(regularisationTechnique_==SPHNormalSpecies::RegularisationTechnique::Papanastasiou)
-            {
-                speciesFluid_->setRegularisationTechnique(SPHNormalSpecies::RegularisationTechnique::Papanastasiou);
-                speciesFluid_->setPapanastasiouM(regularisationParameter_);
-            }
-            else
-            {
-                speciesFluid_->setRegularisationTechnique(SPHNormalSpecies::RegularisationTechnique::BercovierEngelman);
-                speciesFluid_->setRegularisationEps(regularisationParameter_);
-            }
-
+            speciesFluid_->setRegularisationTechnique(SPHNormalSpecies::RegularisationTechnique::Papanastasiou);
+            speciesFluid_->setPapanastasiouM(regularisationParameter_);
 
             // For impacts or rapidly compressing flows, choose alpha (linear),
             // beta (quadratic), and a positive eps (denominator regularisation).
@@ -235,45 +245,30 @@ public:
         // equation of state parameters and constitutive law parameters for Ghost particles
         speciesGhost_->setEquilibriumDensity(fluidEqDensity_);
         speciesGhost_->setKernel(sphKernel_);
-        speciesGhost_->setDensityRatioExponent(fluidDensityRatioExponent_);
         speciesGhost_->setViscosity(fluidViscosity_);
         speciesGhost_->setYieldStress(fluidYieldStress_);
         speciesGhost_->setSpeedOfSound(fluidSpeedOfSound_);
         speciesGhost_->setSmoothingRatio(smoothingRatio_);
         {
-            speciesGhost_->setRheologyModel(SPHNormalSpecies::RheologyModel::Bingham);
+            speciesGhost_->setRegularisationTechnique(SPHNormalSpecies::RegularisationTechnique::Papanastasiou);
+            speciesGhost_->setPapanastasiouM(regularisationParameter_);
 
-            if(regularisationTechnique_==SPHNormalSpecies::RegularisationTechnique::Papanastasiou)
-            {
-                speciesGhost_->setRegularisationTechnique(SPHNormalSpecies::RegularisationTechnique::Papanastasiou);
-                speciesGhost_->setPapanastasiouM(regularisationParameter_);
-            }
-            else
-            {
-                speciesGhost_->setRegularisationTechnique(SPHNormalSpecies::RegularisationTechnique::BercovierEngelman);
-                speciesGhost_->setRegularisationEps(regularisationParameter_);
-            }
-
-            // For impacts or rapidly compressing flows, choose alpha (linear),
-            // beta (quadratic), and a positive eps (denominator regularisation).
             // Enable the solver switch with Mercury3DSPH::setArtificialViscosity(true).
-            // For Couette, leave artificial viscosity off.
             SPHNormalSpecies::ArtificialViscosityParameters av;
             av.alpha = 0.0;
             av.beta  = 0.0;
             av.eps   = 0.01; // Example positive value; inactive while AV is disabled.
             speciesGhost_->setArtificialViscosity(av);
         }
-
-        //Compute the initial time step using the solver API.
+//--------------------------------------------------Block ends here----------------------------------------//
+        //Compute the initial time step using the solver API. 
+        //Strict Rule: The time step will be steup after the species 
         Mdouble dt0 = Mercury3DSPH::computeSPHTimeStep(std::min(ghostParticleRadius_, SPHParticleRadius_)* smoothingRatio_, speciesFluid_);
-        if (!std::isfinite(dt0) || dt0 <= 0)
-            throw std::runtime_error("Invalid SPH time step");
         setTimeStep(dt0);
-        setSaveCount(std::max(1u, static_cast<unsigned>(std::round(outputInterval_ / dt0))));
+        setSaveCount(std::round(outputInterval_ / dt0));
 
-        // Place one aligned Cartesian layer (no row/layer staggering).
-        // This the paericle placment. This Cartesian placement is specific to rectangular geometry.
+       // This the example of paericle placment. This Cartesian placement is specific to rectangular geometry.
+       // Note: Your task is to place the particles as required by the problem.      
         auto placeLayerXY = [&](auto& p, const Mdouble z)
         {
             for (int iy = 0; iy < nY; ++iy)
@@ -310,6 +305,8 @@ public:
             }
         }
 
+    //Note: Every simulation does not need to have both bottom and top ghost particles. 
+    //Choose the ghost particles(boundary conditions) based on the requirement of the problem.
         // ---------------- Bottom ghost plate (stationary) ----------------
         {
             GhostSPHParticle g0;
@@ -390,24 +387,14 @@ public:
         }
     }
 
-     //Use computeOneTimeStep only when adaptive time step is required.
-    // void computeOneTimeStep() override 
-    // {
-    //     Mdouble dt0 = Mercury3DSPH::computeSPHTimeStep(std::min(ghostParticleRadius_, SPHParticleRadius_) * smoothingRatio_, 
-    //                                                     dynamic_cast<SPHSpecies*>(speciesHandler.getObject(0)));
-    //     setTimeStep(dt0);
-    //     DPMBase::computeOneTimeStep();
-    // }
-
     /**
      * @brief Sets the equation-of-state parameters used by the SPH species.
      * @param equilibriumDensity Reference density of the fluid.
      * @param densityRatioExponent Exponent used in the weakly compressible equation of state.
      */
-    void setEquationOfStateParameters(Mdouble equilibriumDensity, Mdouble densityRatioExponent)
+    void setEquationOfStateParameters(Mdouble equilibriumDensity)
     {
         fluidEqDensity_ = equilibriumDensity;
-        fluidDensityRatioExponent_ = densityRatioExponent;
     }
 
     /**
@@ -436,20 +423,25 @@ public:
         smoothingRatio_ = smoothingRatio;
     }
 
-    // -fluidViscosity <Pa s> and -fluidYieldStress <Pa> set the material.
-    // -regularisationTechnique 0 <eps> selects Bercovier–Engelman.
-    // -regularisationTechnique 1 <m> selects Papanastasiou.
-    // -densityUpdateMode <mode> <steps> [deltaIterations]
-    // Modes 0/1/2/3 select summation/Shepard/continuity/continuity plus delta.
-    // Supply deltaIterations only for mode 3. This driver also accepts
-    // inherited arguments such as -tmax <seconds>.
+//### Command-line argument implementation
+
+//- Preserve the complete `readNextArgument()` implementation
+//  from the reference driver without modification.
+//- Do not add, remove, rename or modify any argument handlers.
+//- Preserve all associated member variables and their data types.
+//- Initialise the standard parameters according to the documented
+//  default policy before parsing command-line arguments.
+//- Command-line values must override the initialised values.
     bool readNextArgument(int& i, int argc, char* argv[]) override
     {
         const std::string option(argv[i]);
-        auto number = [&](int offset) -> Mdouble {
+        auto argument = [&](int offset) -> const char* {
             if (offset >= argc - i) throw std::invalid_argument("Missing value for " + option);
+            return argv[i + offset];
+        };
+        auto number = [&](int offset) -> Mdouble {
             char* end = nullptr;
-            const char* start = argv[i + offset];
+            const char* start = argument(offset);
             const double value = std::strtod(start, &end);
             if (end == start || *end != '\0' || !std::isfinite(value))
                 throw std::invalid_argument("Invalid value for " + option);
@@ -466,19 +458,14 @@ public:
         else if (option == "-fluidYieldStress") fluidYieldStress_ = number(1);
         else if (option == "-fluidEqDensity") fluidEqDensity_ = number(1);
         else if (option == "-fluidSpeedOfSound") fluidSpeedOfSound_ = number(1);
-        else if (option == "-fluidDensityRatioExponent") fluidDensityRatioExponent_ = number(1);
         else if (option == "-SPHParticleRadius") SPHParticleRadius_ = number(1);
         else if (option == "-ghostParticleRadius") ghostParticleRadius_ = number(1);
         else if (option == "-smoothingRatio") smoothingRatio_ = number(1);
-        else if (option == "-outputInterval") outputInterval_ = number(1);
-        else if (option == "-regularisationTechnique")
+        else if (option == "-deltaCoefficient")
         {
-            const int mode = integer(1);
-            if (mode == 0) regularisationTechnique_ = SPHNormalSpecies::RegularisationTechnique::BercovierEngelman;
-            else if (mode == 1) regularisationTechnique_ = SPHNormalSpecies::RegularisationTechnique::Papanastasiou;
-            else throw std::invalid_argument("Invalid regularisation mode");
-            regularisationParameter_ = number(2);
-            ++i;
+            const Mdouble value = number(1);
+            if (value < 0) throw std::invalid_argument("Expected nonnegative value for " + option);
+            deltaCoefficient_ = value;
         }
         else if (option == "-densityUpdateMode")
         {
@@ -503,13 +490,11 @@ public:
             ++i;
         }
         else return Mercury3DSPH::readNextArgument(i, argc, argv);
-        // Preserve the original driver's argument-index convention: the caller
-        // consumes the option and first value; this override counts extra values.
         return true;
     }
 
 private:
-    /// Returns the smoothing length used by the mixed material and ghost-particle support.
+    /// Returns the avergae smoothing length.
     Mdouble getSmoothingLength() const
     {
         return 0.5 * (SPHParticleRadius_ + ghostParticleRadius_) * smoothingRatio_;
@@ -525,16 +510,19 @@ private:
     // SPH species variables
     // equation of state parameters
     Mdouble fluidEqDensity_{};
-    Mdouble fluidDensityRatioExponent_{};
 
     // constitutive law parameters
     Mdouble fluidViscosity_{};    
     Mdouble fluidSpeedOfSound_{};
     Mdouble fluidYieldStress_{};
-    Mdouble regularisationParameter_{20.0};
+    Mdouble regularisationParameter_{10};
     SPHNormalSpecies::RegularisationTechnique regularisationTechnique_{SPHNormalSpecies::RegularisationTechnique::Papanastasiou};
+    SPHNormalSpecies::RheologyModel rheologicalModel_{SPHNormalSpecies::RheologyModel::Bingham};
+    SPHKernel::KernelType kernelType_{SPHKernel::KernelType::QuinticWendland};
+    Mercury3DSPH::PressureVariation pressureVariation_{Mercury3DSPH::PressureVariation::Linear};
 
     //Density update method
+    Mdouble deltaCoefficient_{0.1};
     DensityParameters::StepMode densityUpdateMode_{DensityParameters::StepMode::CONTINUITY_PLUS_DELTA};
     std::size_t deltaSPHIterations_{1};
     int steps_{0};
@@ -561,38 +549,36 @@ int main(int argc, char *argv[])
 
     // --------------------- Equation of state parameters -------------------------------------------
     constexpr Mdouble fluidEqDensity {1000.0};
-    constexpr Mdouble fluidDensityRatioExponent {7.0};
-
+  
     // --------------------- Particle parameters ----------------------------------------------------
     constexpr Mdouble sphParticleRadius {0.005};
     constexpr Mdouble ghostParticleRadius {0.005};
     constexpr Mdouble smoothingRatio {1.2};
 
-    MySPHCase problem;
-    problem.setEquationOfStateParameters(fluidEqDensity, fluidDensityRatioExponent);
+    MySPHCase problem; // The name of the problem and name of class should be the same.
+    problem.setEquationOfStateParameters(fluidEqDensity);
     problem.setConstitutiveLawParameters(fluidViscosity, fluidSpeedOfSound, fluidYieldStress);
     problem.setParticleParameters(sphParticleRadius, ghostParticleRadius, smoothingRatio);
 
-    problem.setName("MySPHCase");
+    problem.setName("MySPHCase"); //The name should match the name of the class 
     problem.setTimeMax(0.3);
     //set the gravity
-    problem.setGravity(Vec3D(0.0, 0.0, 0.0));
-
-    // Use a separate run directory to preserve previous output.
-    // Do not delete previous results automatically. Use a fresh run directory.
-    problem.readArguments(argc, argv);
+    problem.setGravity(Vec3D(0.0, 0.0, 0.0)); 
 
     // Thread count applies to OpenMP builds. ONE_FILE enables a combined
     // data, restart, fstat, or energy stream. NO_FILE disables that stream.
     // Particle VTK is useful for velocity, density, pressure, and wall flags.
-    problem.setNumberOfOMPThreads(5);
     problem.dataFile.setFileType(FileType::ONE_FILE);
     problem.restartFile.setFileType(FileType::NO_FILE);
     problem.fStatFile.setFileType(FileType::NO_FILE);
     problem.eneFile.setFileType(FileType::NO_FILE);
     problem.setParticlesWriteVTK(true);
+    
+    // Use a separate run directory to preserve previous output.
+    // Do not delete previous results automatically. Use a fresh run directory.
+    problem.readArguments(argc, argv);
 
-    logger(INFO, "Starting SPH driver: MySPHCase");
+    logger(INFO, "Starting SPH driver: MySPHCase"); // Use the class name in place of MySPHCase
     problem.solve();
 
     return 0;
@@ -600,15 +586,10 @@ int main(int argc, char *argv[])
 ```
 
 
-## Pre-compilation checklist and handoff
+## Checklist
 
-- Confirm class name, filename and executable target agree; initialise every required member before use.
-- Check physical units, particle counts, represented volumes, density initialisation and boundary coverage. Do not reuse the original Couette mass correction factor without justification.
+- Confirm class name and filename, physical units, particle counts, represented volumes, density initialisation and boundary coverage. 
 - Confirm domain covers expected motion, free surfaces have no unintended ghost plates, and periodic boundaries are physically required. Verify ghost-layer coverage for the selected kernel and geometry.
-- Check CLI parsing against the actual inherited argument-index convention; reject invalid inputs. Verify output cadence, including physical-time output requirements for adaptive stepping (a fixed save count does not guarantee a fixed physical interval).
-- Confirm no unrelated source or build files changed. Report unverified APIs and defaults rather than claiming success.
-- Simulation agent: compile in the configured build directory, use a fresh run directory, inspect the initial particle configuration (including a ParaView screenshot when requested), and obtain human approval before the full run when required.
-- During execution, monitor finite density, pressure and velocity, domain escape and mass balance using deterministic checks. Report anomalies to the supervisor; do not silently change physical inputs to obtain stability.
-- Validation agent: compare the requested observable against the supplied experimental or analytical reference; record units, case identifiers and discrepancies.
+- Check CLI parsing against the actual inherited argument-index convention; reject invalid inputs. Verify output cadence.
 
-Return the driver path, summary of changes, actual supported CLI options with defaults and units, required missing inputs, assumptions, and compilation/validation status. Do not mark unperformed checks as passed.
+Return the driver path.

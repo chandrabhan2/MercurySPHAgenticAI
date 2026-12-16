@@ -11,3 +11,32 @@ __pycache__/
 .vscode
 
 extractedPaper
+
+ideas.txt
+
+#LangGraph checkpoint database
+checkpoints.db*
+.env
+
+#Testing files
+driverLayout copy.md
+new.ipynb
+literature.ipynb
+one.txt
+checkParameters.ipynb
+driver.ipynb
+driver2.ipynb
+
+# SQLite database files
+*.sqlite
+*.sqlite3
+*.db
+
+# SQLite temporary files
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.db-wal
+*.db-shm
+*.db-journal
